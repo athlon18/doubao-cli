@@ -5,13 +5,14 @@
   "author": "Fullstop000 <fullstop1005@gmail.com>",
   "type": "module",
   "bin": {
-    "doubao": "bin/doubao.mjs"
+    "doubao": "bin/doubao.mjs",
+    "doubao-ext": "bin/doubao-ext.mjs"
   },
   "files": [
     "bin",
     "dist",
     "src",
-    "docs/headless.md"
+    "docs"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
