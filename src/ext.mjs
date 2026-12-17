@@ -35,6 +35,8 @@ Options:
 Environment:
   DOUBAO_EXT_CLI            CLI executable for "acp serve" (default: doubao)
   HOME                      selects the account whose native CLI state is used
+  JW_WORKSPACE              if set, hard-locks the only allowed workspace directory
+  JW_LOCK_WORKSPACE         set to 1 to enforce JW_WORKSPACE (default path: /home/cliworker/work)
 `;
 
 function valueAfter(argv, index, flag) {
@@ -111,6 +113,38 @@ export function parseExtArgs(argv) {
 
 function stateFile(home) {
   return path.join(home, '.local/share/doubao_cli/ext-state.json');
+}
+
+function lockedWorkspaceRoot() {
+  if (process.env.JW_WORKSPACE) return process.env.JW_WORKSPACE;
+  if (process.env.JW_LOCK_WORKSPACE === '1') return '/home/cliworker/work';
+  return null;
+}
+
+async function resolveLockedWorkspace(requested) {
+  const lockRoot = lockedWorkspaceRoot();
+  if (!lockRoot) return { workspace: undefined, locked: false };
+  const rootAbs = path.resolve(lockRoot);
+  const requestedAbs = requested ? path.resolve(requested) : rootAbs;
+  let rootReal;
+  let targetReal;
+  try {
+    await fs.mkdir(rootAbs, { recursive: true });
+    rootReal = await fs.realpath(rootAbs);
+  } catch (error) {
+    throw acpError('workspace_invalid', `workspace root unavailable: ${error.message}`);
+  }
+  try {
+    await fs.mkdir(requestedAbs, { recursive: true });
+    targetReal = await fs.realpath(requestedAbs);
+  } catch (error) {
+    throw acpError('workspace_invalid', `workspace unavailable: ${error.message}`);
+  }
+  const rel = path.relative(rootReal, targetReal);
+  if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+    throw acpError('workspace_locked', `workspace is locked to ${rootReal}; refused ${requestedAbs}`);
+  }
+  return { workspace: targetReal, locked: true, root: rootReal };
 }
 
 export async function currentConversation() {
@@ -396,7 +430,11 @@ async function existingDir(dir) {
 
 export async function runNativeAcp(opts) {
   const home = process.env.HOME || '';
-  const workspace = path.resolve(opts.workspace || process.cwd());
+  const lock = await resolveLockedWorkspace(opts.workspace || (lockedWorkspaceRoot() ? undefined : process.cwd()));
+  const workspace = lock.locked ? lock.workspace : path.resolve(opts.workspace || process.cwd());
+  if (lock.locked && !(await existingDir(workspace))) {
+    throw acpError('workspace_invalid', `workspace is not a directory: ${workspace}`);
+  }
   const timeoutMs = Math.max(30_000, opts.timeoutSec * 1000);
   const deadline = Date.now() + timeoutMs;
   const bin = process.env.DOUBAO_EXT_CLI || 'doubao';
@@ -405,9 +443,12 @@ export async function runNativeAcp(opts) {
     const { convToSid } = await loadAcpMaps(home);
     resumeSessionId = convToSid.get(opts.resume) || `conversation-${opts.resume}`;
   }
+  if (lock.locked && !(await existingDir(workspace))) {
+    throw acpError('workspace_invalid', `workspace is not a directory: ${workspace}`);
+  }
   const child = spawn(bin, ['acp', 'serve'], {
-    cwd: await existingDir(workspace) ? workspace : process.cwd(),
-    env: process.env,
+    cwd: workspace,
+    env: { ...process.env, JW_LOCKED_WORKSPACE: workspace, JW_WORKSPACE_LOCKED: '1' },
     detached: true,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
@@ -464,7 +505,7 @@ export async function runNativeAcp(opts) {
     await client.close();
   }
   const conversationId = await resolveConversationId(result.sessionId, opts.resume, home);
-  return { conversationId, ...result };
+  return { conversationId, workspace, ...result };
 }
 
 export async function runExt(argv) {
@@ -488,7 +529,7 @@ export async function runExt(argv) {
   const conversationId = opts.resume || (!opts.forceNew ? await currentConversation() : null);
   try {
     result = await runNativeAcp({
-      workspace: opts.workspace || process.cwd(),
+      workspace: opts.workspace,
       resume: conversationId,
       prompt: opts.prompt,
       permission: opts.permission,
@@ -516,6 +557,7 @@ export async function runExt(argv) {
     const out = {
       platform: 'native-acp',
       conversationId: result.conversationId,
+      workspace: result.workspace,
       status: ok ? 'completed' : 'failed',
       reply: ok ? { text: replyText } : (replyText ? { text: replyText } : null),
       ...(ok ? {} : { error: result.stopReason || 'acp_failed', message: replyText || `ACP stopped with ${result.stopReason || 'unknown'}` }),
