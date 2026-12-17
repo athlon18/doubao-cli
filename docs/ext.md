@@ -59,3 +59,7 @@ cat /tmp/ext-smoke/check.txt
 > 注意：同一个账号/设备上的本地 runtime SSE 会广播同一 device 下不同会话的帧；请让 `doubao-ext` 串行执行，不要并发开多个进程。若某次运行超时，云端可能稍后才生成工具调用；下次连接会收到旧会话的残留帧，当前进程会按 sandbox/conversation 标识忽略它们。给足 `--timeout`（官方默认时长）即可。
 
 其他命令、参数和说明与上游一致，见 [README](../README.md) 和 [Headless 文档](headless.md)。
+
+## 队列/等待行为
+
+对已有会话使用 `--resume`（或默认当前会话）发消息时，`doubao-ext` 会先检查该会话上一轮是否仍在运行。若仍在运行，就按“队列”语义等待上一轮结束再发送，不会用新消息去引导/打断正在跑的长任务；等待时间受 `--timeout` 约束（默认 120 秒，loop 调用传 86400 秒）。

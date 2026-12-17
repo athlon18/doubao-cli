@@ -26,7 +26,7 @@ import { createHash } from 'node:crypto';
 import { CookieJar, HeadlessClient, consumeSse, HEADLESS_PROTOCOL_VERSION } from './headless-http.mjs';
 import { qrLogin } from './headless-auth.mjs';
 import { reduceStreamEvent, updateLiveControls } from './protocol.mjs';
-import { messageText, readTurn, refreshTurn, waitTurn, stopTurn, receiptStore } from './turns.mjs';
+import { messageText, messageState, readTurn, refreshTurn, waitTurn, stopTurn, receiptStore } from './turns.mjs';
 
 const ID = /^[1-9]\d{11,23}$/u;
 const sessionPath = profile => headlessProfilePaths({ profile }).credentials;
@@ -163,7 +163,52 @@ function attachLifecycle(client) {
 }
 
 /** List only persisted profiles, enriching cached identities through one saved profile session. */
-export async function listHeadlessProfileMetadata({ configDir, timeoutMs = 15_000, clientFactory, metadataReader = headlessProfileMetadata } = {}) {
+export 
+async function waitForIdleConversation(client, conversationId, deadline) {
+  const configured = Number(process.env.DOUBAO_QUEUE_POLL_MS);
+  const pollMs = Number.isFinite(configured) && configured >= 500 ? configured : 5000;
+  let failedReads = 0;
+  let lastNotice = 0;
+  for (;;) {
+    if (Date.now() >= deadline) {
+      throw Object.assign(new Error(`Conversation ${conversationId} is still busy; waited in queue without sending`), { code: 'timeout' });
+    }
+    let snapshot;
+    try {
+      snapshot = await readTurn(client, conversationId, { deadline: Math.min(deadline, Date.now() + 15000) });
+      failedReads = 0;
+    } catch (error) {
+      if (error?.code === 'turn_unavailable') return null;
+      failedReads++;
+      if (failedReads >= 5) throw error;
+      const wait = Math.min(pollMs, Math.max(1, deadline - Date.now()));
+      await new Promise(resolve => setTimeout(resolve, wait));
+      continue;
+    }
+    const status = snapshot?.result?.status;
+    if (['completed', 'failed', 'cancelled'].includes(status)) return snapshot;
+    const botMessages = [...(snapshot.messages || []), ...(snapshot.nodes || []).flatMap(node => node.messages || [])]
+      .filter(message => Number(message.user_type) === 2);
+    if (!botMessages.length && snapshot.root) {
+      const ageSeconds = Date.now() / 1000 - Number(snapshot.root.create_time || 0);
+      if (ageSeconds > 300) return snapshot;
+    }
+    let busy = ['running', 'waiting_input', 'unknown'].includes(status);
+    if (status === 'unknown') {
+      const latest = botMessages.slice().sort((a, b) => Number(a.create_time || 0) - Number(b.create_time || 0)).at(-1);
+      busy = latest ? messageState(latest) === 'running' : false;
+    }
+    if (!busy) return snapshot;
+    if (Date.now() - lastNotice > 60000) {
+      console.error(`[queue] conversation ${conversationId} is busy (${status}); waiting until it finishes before sending`);
+      lastNotice = Date.now();
+    }
+    const wait = Math.min(pollMs, Math.max(1, deadline - Date.now()));
+    await new Promise(resolve => setTimeout(resolve, wait));
+  }
+}
+
+async function listHeadlessProfileMetadata({ configDir, timeoutMs = 15_000, clientFactory, metadataReader = headlessProfileMetadata } = {}) {
   const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
   const remaining = () => {
     const value = deadline - Date.now();
@@ -363,7 +408,9 @@ export async function executeHeadless(options, { confirmFullAccess = confirmHead
     let conversation;
     let previous = parseConversationContext();
     if (conversationId) {
-      conversation = (await readTurn(client, conversationId, { deadline })).conversation;
+      // Queue behavior: never submit a new message while the previous turn is still running.
+      const idleSnapshot = await waitForIdleConversation(client, conversationId, deadline);
+      conversation = (idleSnapshot?.conversation || await readTurn(client, conversationId, { deadline })).conversation;
       previous = parseConversationContext(conversation);
       mode = previous.extra.mode_id === '1' ? 'chat' : 'work';
     }
