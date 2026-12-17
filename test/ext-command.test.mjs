@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseExtArgs } from '../src/ext.mjs';
+import { parseExtArgs, acpModeForPermission } from '../src/ext.mjs';
 import { conversationExt, AUTOMATIC_MODEL_PROTOCOL } from '../src/protocol.mjs';
 
 test('parseExtArgs accepts a work prompt and workspace', () => {
@@ -77,4 +77,9 @@ test('conversationExt keeps local desktop path unchanged without a selected devi
   assert.equal(gtp.server_do_compare, undefined);
   const input = JSON.parse(gtp.task_input_json);
   assert.equal(input.selected_device, undefined);
+});
+test('acpModeForPermission maps ext permissions to native ACP modes', () => {
+  assert.equal(acpModeForPermission('FullAccess'), 'bypass_permissions');
+  assert.equal(acpModeForPermission('AskOnRisk'), 'auto');
+  assert.equal(acpModeForPermission('AlwaysAsk'), 'default');
 });

@@ -1,5 +1,5 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 
 const HELP = new Set(['--help', '-h']);
@@ -13,7 +13,7 @@ const PERMISSIONS = new Map([
   ['ask_always', 'AlwaysAsk'],
 ]);
 
-const APP_HELP = `doubao-ext — Doubao App native CDP backend
+const APP_HELP = `doubao-ext — Doubao native ACP backend
 
 Usage:
   doubao-ext [--new | --resume <conversationId>] [-C <workspace>] [--json] <prompt>
@@ -33,13 +33,8 @@ Options:
   --help, -h                show this help
 
 Environment:
-  DOUBAO_CDP_ENDPOINT       App CDP endpoint (default http://127.0.0.1:9225)
-  DOUBAO_EXT_CDP_ENDPOINT   alias for DOUBAO_CDP_ENDPOINT
-  DOUBAO_DATA_DIR           desktop App user-data dir (optional, for profile metadata)
-  DOUBAO_EXT_DEVICE_ID      target connected App device id (optional for new chats)
-  DOUBAO_EXT_APP_ID         target connected App id (optional for new chats)
-  DOUBAO_EXT_DEVICE_NAME    target device label
-  DOUBAO_EXT_HOME_DIR       target home_dir for task_input_json
+  DOUBAO_EXT_CLI            CLI executable for "acp serve" (default: doubao)
+  HOME                      selects the account whose native CLI state is used
 `;
 
 function valueAfter(argv, index, flag) {
@@ -52,6 +47,7 @@ export function parseExtArgs(argv) {
   const opts = {
     help: false, forceNew: false, resume: null, workspace: undefined,
     json: false, timeoutSec: 3600, permission: 'FullAccess', prompt: '',
+    model: undefined, effort: undefined,
   };
   let explicitResume = false;
   const promptParts = [];
@@ -85,7 +81,11 @@ export function parseExtArgs(argv) {
       if (!mapped) throw new Error('doubao-ext supports FullAccess / AskOnRisk / AlwaysAsk');
       opts.permission = mapped; i += 1; continue;
     }
-    if (token === '--model' || token === '--effort') { valueAfter(argv, i, token); i += 1; continue; }
+    if (token === '--model' || token === '--effort') {
+      if (token === '--model') opts.model = valueAfter(argv, i, token);
+      else opts.effort = valueAfter(argv, i, token);
+      i += 1; continue;
+    }
     if (token === '--timeout') {
       const value = valueAfter(argv, i, token);
       if (!/^\d+$/u.test(value) || Number(value) < 1) throw new Error(`invalid timeout: ${value}`);
@@ -128,15 +128,343 @@ async function saveConversation(conversationId) {
     const file = stateFile(home);
     await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
     const tmp = `${file}.tmp-${process.pid}`;
-    await fs.writeFile(tmp, JSON.stringify({ version: 2, backend: 'app-cdp', currentConversationId: conversationId }, null, 2) + '\n', { mode: 0o600 });
+    await fs.writeFile(tmp, JSON.stringify({ version: 3, backend: 'native-acp', currentConversationId: conversationId }, null, 2) + '\n', { mode: 0o600 });
     await fs.rename(tmp, file);
   } catch {}
 }
 
-function configureBackendEnv() {
-  if (!process.env.DOUBAO_CDP_ENDPOINT && process.env.DOUBAO_EXT_CDP_ENDPOINT) {
-    process.env.DOUBAO_CDP_ENDPOINT = process.env.DOUBAO_EXT_CDP_ENDPOINT;
+export function acpModeForPermission(permission) {
+  if (permission === 'FullAccess') return 'bypass_permissions';
+  if (permission === 'AskOnRisk') return 'auto';
+  return 'default';
+}
+
+async function decodeStoredValue(value) {
+  let decoded = value;
+  for (let i = 0; i < 2 && typeof decoded === 'string'; i += 1) {
+    try {
+      const parsed = JSON.parse(decoded);
+      if (parsed === decoded) break;
+      decoded = parsed;
+    } catch { break; }
   }
+  return decoded;
+}
+
+async function loadAcpMaps(home) {
+  const sidToConv = new Map();
+  const convToSid = new Map();
+  const base = path.join(home, '.local', 'share', 'doubao_cli', 'doubao-cli-pc-login');
+  let entries = [];
+  try {
+    entries = await fs.readdir(base, { withFileTypes: true });
+  } catch { return { sidToConv, convToSid }; }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const file = path.join(base, entry.name, 'db_storage.json');
+    let data;
+    try { data = JSON.parse(await fs.readFile(file, 'utf8')); } catch { continue; }
+    const values = data?.values && typeof data.values === 'object' ? data.values : data;
+    if (!values || typeof values !== 'object') continue;
+    for (const [key, value] of Object.entries(values)) {
+      if (key.startsWith('acp:session:')) {
+        const sid = key.slice('acp:session:'.length);
+        try {
+          const session = await decodeStoredValue(value);
+          if (session && typeof session === 'object' && session.conversationId) {
+            const conv = String(session.conversationId);
+            sidToConv.set(sid, conv);
+            convToSid.set(conv, sid);
+          }
+        } catch {}
+      } else if (key.startsWith('acp:conversation:')) {
+        const conv = key.slice('acp:conversation:'.length);
+        const sid = await decodeStoredValue(value);
+        if (typeof sid === 'string' && sid) {
+          convToSid.set(conv, sid);
+          sidToConv.set(sid, conv);
+        }
+      }
+    }
+  }
+  return { sidToConv, convToSid };
+}
+
+async function resolveConversationId(sessionId, resumeId, home) {
+  if (resumeId) return resumeId;
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    const { sidToConv, convToSid } = await loadAcpMaps(home);
+    const fromSession = sidToConv.get(sessionId);
+    if (ID.test(fromSession || '')) return fromSession;
+    for (const [conv, sid] of convToSid) {
+      if (sid === sessionId && ID.test(conv)) return conv;
+    }
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  const fallback = sessionId.startsWith('conversation-') ? sessionId.slice('conversation-'.length) : '';
+  return ID.test(fallback) ? fallback : sessionId;
+}
+
+function extractText(content) {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map(extractText).join('');
+  if (content && typeof content === 'object') {
+    if (typeof content.text === 'string') return content.text;
+    if (content.content !== undefined) return extractText(content.content);
+  }
+  return '';
+}
+
+function acpError(code, message) {
+  const error = new Error(message || code);
+  error.code = code;
+  return error;
+}
+
+function rpcError(error, fallback) {
+  if (!error) return acpError(fallback, fallback);
+  const data = error.data;
+  let code = fallback;
+  if (data && typeof data === 'object' && typeof data.reason === 'string' && data.reason) {
+    code = data.reason;
+  }
+  if (fallback === 'session_load_failed' && /not found/iu.test(error.message || '')) code = 'conversation_not_found';
+  const err = acpError(code, error.message || fallback);
+  err.rpc = error;
+  return err;
+}
+
+class AcpClient {
+  constructor(child, { deadline, permission }) {
+    this.child = child;
+    this.deadline = deadline;
+    this.permission = permission;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.buffer = '';
+    this.stderrTail = '';
+    this.replyChunks = [];
+    this.exited = false;
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', chunk => this.onStdout(chunk));
+    child.stderr.on('data', chunk => {
+      this.stderrTail = (this.stderrTail + chunk).slice(-4096);
+    });
+    child.on('error', error => this.onExit(null, null, error));
+    child.on('exit', (code, signal) => this.onExit(code, signal));
+    child.stdin.on('error', () => {});
+  }
+
+  remaining() {
+    return Math.max(1, this.deadline - Date.now());
+  }
+
+  onExit(code, signal, error) {
+    if (this.exited) return;
+    this.exited = true;
+    const tail = this.stderrTail.trim().split('\n').slice(-3).join(' | ');
+    let message = error ? error.message : `doubao acp serve exited (${code ?? 'signal'} ${signal ?? ''})`.trim();
+    if (tail) message += `: ${tail}`;
+    for (const item of this.pending.values()) {
+      clearTimeout(item.timer);
+      item.reject(acpError('acp_exited', message));
+    }
+    this.pending.clear();
+  }
+
+  onStdout(chunk) {
+    this.buffer += chunk;
+    let index;
+    while ((index = this.buffer.indexOf('\n')) >= 0) {
+      const line = this.buffer.slice(0, index).trim();
+      this.buffer = this.buffer.slice(index + 1);
+      if (!line) continue;
+      let message;
+      try { message = JSON.parse(line); } catch { continue; }
+      this.onMessage(message);
+    }
+  }
+
+  onMessage(message) {
+    if (!message || typeof message !== 'object') return;
+    if (message.id !== undefined && message.method === undefined) {
+      const item = this.pending.get(message.id);
+      if (!item) return;
+      this.pending.delete(message.id);
+      clearTimeout(item.timer);
+      if (message.error) item.reject(item.onError ? item.onError(message.error) : rpcError(message.error, 'acp_error'));
+      else item.resolve(message.result);
+      return;
+    }
+    if (message.method === 'session/update') {
+      const update = message.params?.update;
+      if (update?.sessionUpdate === 'agent_message_chunk') {
+        const text = extractText(update.content);
+        if (text) this.replyChunks.push(text);
+      }
+      return;
+    }
+    if (message.id !== undefined) {
+      this.onServerRequest(message);
+    }
+  }
+
+  onServerRequest(message) {
+    if (message.method === 'session/request_permission') {
+      const options = Array.isArray(message.params?.options) ? message.params.options : [];
+      let selected = null;
+      if (this.permission === 'FullAccess') {
+        selected = options.find(option => option.kind === 'allow_always')
+          || options.find(option => String(option.kind || '').startsWith('allow'))
+          || options.find(option => /allow|允许/iu.test(`${option.kind || ''} ${option.name || ''}`));
+      }
+      const result = selected
+        ? { outcome: { outcome: 'selected', optionId: selected.optionId } }
+        : { outcome: { outcome: 'cancelled' } };
+      this.write({ jsonrpc: '2.0', id: message.id, result });
+      return;
+    }
+    if (message.method === 'elicitation/create') {
+      this.write({ jsonrpc: '2.0', id: message.id, result: { action: 'cancel' } });
+      return;
+    }
+    this.write({ jsonrpc: '2.0', id: message.id, error: { code: -32601, message: 'client method not supported by doubao-ext' } });
+  }
+
+  write(message) {
+    if (this.exited) return;
+    try {
+      this.child.stdin.write(JSON.stringify(message) + '\n');
+    } catch {}
+  }
+
+  request(method, params, onError, timeoutMs = null) {
+    return new Promise((resolve, reject) => {
+      if (this.exited) {
+        reject(acpError('acp_exited', this.stderrTail.trim().split('\n').slice(-1)[0] || 'doubao acp serve exited'));
+        return;
+      }
+      const id = this.nextId;
+      this.nextId += 1;
+      const limit = timeoutMs ?? this.remaining();
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(acpError('timeout', `timed out waiting for ${method}`));
+      }, Math.max(1, Math.min(limit, this.remaining())));
+      this.pending.set(id, { resolve, reject, timer, onError });
+      this.write({ jsonrpc: '2.0', id, method, params });
+    });
+  }
+
+  clearReply() {
+    this.replyChunks = [];
+  }
+
+  replyText() {
+    return this.replyChunks.join('');
+  }
+
+  async close() {
+    try { this.child.stdin.end(); } catch {}
+    await waitForExit(this.child, 1200);
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      try { process.kill(-this.child.pid, 'SIGTERM'); } catch { try { this.child.kill('SIGTERM'); } catch {} }
+      await waitForExit(this.child, 1200);
+    }
+    if (this.child.exitCode === null && this.child.signalCode === null) {
+      try { process.kill(-this.child.pid, 'SIGKILL'); } catch { try { this.child.kill('SIGKILL'); } catch {} }
+    }
+  }
+}
+
+function waitForExit(child, ms) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { child.removeListener('exit', done); resolve(false); }, ms);
+    function done() { clearTimeout(timer); resolve(true); }
+    child.once('exit', done);
+  });
+}
+
+async function existingDir(dir) {
+  try {
+    const info = await fs.stat(dir);
+    return info.isDirectory();
+  } catch { return false; }
+}
+
+export async function runNativeAcp(opts) {
+  const home = process.env.HOME || '';
+  const workspace = path.resolve(opts.workspace || process.cwd());
+  const timeoutMs = Math.max(30_000, opts.timeoutSec * 1000);
+  const deadline = Date.now() + timeoutMs;
+  const bin = process.env.DOUBAO_EXT_CLI || 'doubao';
+  let resumeSessionId = null;
+  if (opts.resume) {
+    const { convToSid } = await loadAcpMaps(home);
+    resumeSessionId = convToSid.get(opts.resume) || `conversation-${opts.resume}`;
+  }
+  const child = spawn(bin, ['acp', 'serve'], {
+    cwd: await existingDir(workspace) ? workspace : process.cwd(),
+    env: process.env,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const client = new AcpClient(child, { deadline, permission: opts.permission });
+  let result;
+  try {
+    await client.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'doubao-ext', version: '1' },
+    }, error => rpcError(error, 'acp_initialize_failed'));
+
+    let sessionId;
+    if (resumeSessionId) {
+      await client.request('session/load', {
+        sessionId: resumeSessionId,
+        cwd: workspace,
+        mcpServers: [],
+      }, error => rpcError(error, 'session_load_failed'));
+      sessionId = resumeSessionId;
+    } else {
+      const newSession = await client.request('session/new', {
+        cwd: workspace,
+        mcpServers: [],
+      }, error => rpcError(error, 'session_new_failed'));
+      if (!newSession?.sessionId) throw acpError('session_new_failed', 'ACP session/new did not return a session id');
+      sessionId = newSession.sessionId;
+    }
+
+    const modeId = acpModeForPermission(opts.permission);
+    try {
+      await client.request('session/set_mode', { sessionId, modeId }, error => rpcError(error, 'set_mode_failed'));
+    } catch (error) {
+      if (opts.permission === 'FullAccess') throw error;
+    }
+
+    client.clearReply();
+    let promptResult;
+    try {
+      promptResult = await client.request('session/prompt', {
+        sessionId,
+        prompt: [{ type: 'text', text: opts.prompt }],
+      }, error => rpcError(error, 'acp_prompt_failed'));
+    } catch (error) {
+      if (error.code === 'timeout') {
+        try { await client.request('session/cancel', { sessionId }, null, 500); } catch {}
+      }
+      throw error;
+    }
+    const replyText = client.replyText();
+    const stopReason = promptResult?.stopReason || 'unknown';
+    result = { sessionId, replyText, stopReason };
+  } finally {
+    await client.close();
+  }
+  const conversationId = await resolveConversationId(result.sessionId, opts.resume, home);
+  return { conversationId, ...result };
 }
 
 export async function runExt(argv) {
@@ -145,7 +473,7 @@ export async function runExt(argv) {
     opts = parseExtArgs(argv);
   } catch (error) {
     process.stdout.write(JSON.stringify({
-      platform: 'app-cdp', conversationId: null, status: 'failed', reply: null,
+      platform: 'native-acp', conversationId: null, status: 'failed', reply: null,
       error: 'invalid_arguments', message: error.message,
     }, null, 2) + '\n');
     process.exitCode = 2;
@@ -156,77 +484,23 @@ export async function runExt(argv) {
     return;
   }
 
-  configureBackendEnv();
-  const { withChatClient } = await import('./cdp.mjs');
-  const { sendChatCompletion, AUTOMATIC_MODEL_PROTOCOL } = await import('./protocol.mjs');
-  const { conversationContext } = await import('./context.mjs');
-  const { waitTurn } = await import('./turns.mjs');
-
-  const timeoutMs = Math.max(30_000, opts.timeoutSec * 1000);
   let result;
-  let conversationId = opts.resume || (!opts.forceNew ? await currentConversation() : null);
-
+  const conversationId = opts.resume || (!opts.forceNew ? await currentConversation() : null);
   try {
-    result = await withChatClient(async client => {
-      let prev = {};
-      let previousProjectId = '';
-      let activeGoalId = null;
-      if (conversationId) {
-        const conv = await conversationContext(client, conversationId);
-        prev = conv.agentParam || {};
-        previousProjectId = conv.projectId || '';
-        activeGoalId = conv.activeGoalId || null;
-      }
-      const envTarget = Boolean(process.env.DOUBAO_EXT_DEVICE_ID && process.env.DOUBAO_EXT_APP_ID);
-      const targetDevice = envTarget ? process.env.DOUBAO_EXT_DEVICE_ID : (prev.selected_device_id || prev.local_device_id || '');
-      const targetApp = envTarget ? process.env.DOUBAO_EXT_APP_ID : (prev.selected_app_id || prev.local_app_id || '');
-      const selectedDevice = envTarget || Boolean(prev.selected_device_id && prev.selected_app_id);
-      const workspace = opts.workspace
-        || (typeof prev.workspace === 'string' && prev.workspace.startsWith('/') ? prev.workspace : null)
-        || process.cwd();
-      const taskContext = {
-        runtime: 'local',
-        projectId: previousProjectId,
-        projectContext: {},
-        previousAgentParam: prev,
-        previousProjectId,
-        activeGoalId,
-        deviceId: targetDevice,
-        selectedDevice,
-        deviceName: process.env.DOUBAO_EXT_DEVICE_NAME || prev.device_name || os.hostname(),
-        localAppId: targetApp || undefined,
-        homeDir: process.env.DOUBAO_EXT_HOME_DIR || process.env.HOME || '',
-      };
-
-      let sent;
-      try {
-        sent = await sendChatCompletion(client, {
-          conversationId: conversationId || undefined,
-          message: opts.prompt,
-          model: AUTOMATIC_MODEL_PROTOCOL,
-          workspace,
-          permission: opts.permission,
-          taskContext,
-          timeoutMs,
-          waitForReply: true,
-        });
-      } catch (error) {
-        if (!error.receipt?.runId) throw error;
-        sent = error.receipt;
-      }
-      const id = sent.conversationId || conversationId;
-      if (!id) throw new Error('Doubao App did not return a conversation id');
-      const receipt = { conversationId: id, runId: sent.runId, localMessageId: sent.localMessageId };
-      const snapshot = await waitTurn(client, id, { receipt, deadline: Date.now() + timeoutMs });
-      return { conversationId: id, snapshot };
+    result = await runNativeAcp({
+      workspace: opts.workspace || process.cwd(),
+      resume: conversationId,
+      prompt: opts.prompt,
+      permission: opts.permission,
+      timeoutSec: opts.timeoutSec,
     });
   } catch (error) {
     const out = {
-      platform: 'app-cdp',
+      platform: 'native-acp',
       conversationId: conversationId || null,
       status: 'failed',
       reply: null,
-      error: error.code || 'app_cdp_error',
+      error: error.code || 'acp_error',
       message: error.message || String(error),
     };
     if (opts.json) process.stdout.write(JSON.stringify(out, null, 2) + '\n');
@@ -235,23 +509,22 @@ export async function runExt(argv) {
     return;
   }
 
-  const snap = result.snapshot || {};
-  const replyText = snap.reply?.text ?? '';
-  const ok = snap.status === 'completed';
+  const replyText = result.replyText || '';
+  const ok = result.stopReason === 'end_turn';
   if (ok) await saveConversation(result.conversationId);
   if (opts.json) {
     const out = {
-      platform: 'app-cdp',
+      platform: 'native-acp',
       conversationId: result.conversationId,
-      status: ok ? 'completed' : (snap.status || 'failed'),
-      reply: ok ? { text: replyText } : (snap.reply ? { text: replyText } : null),
-      ...(ok ? {} : { error: snap.status || 'app_task_failed', message: replyText || `App task ended with status ${snap.status || 'unknown'}` }),
+      status: ok ? 'completed' : 'failed',
+      reply: ok ? { text: replyText } : (replyText ? { text: replyText } : null),
+      ...(ok ? {} : { error: result.stopReason || 'acp_failed', message: replyText || `ACP stopped with ${result.stopReason || 'unknown'}` }),
     };
     process.stdout.write(JSON.stringify(out, null, 2) + '\n');
   } else if (ok) {
     process.stdout.write(replyText.endsWith('\n') ? replyText : `${replyText}\n`);
   } else {
-    process.stderr.write(`${replyText || snap.status || 'App task failed'}\n`);
+    process.stderr.write(`${replyText || `ACP stopped with ${result.stopReason || 'unknown'}`}\n`);
   }
   process.exitCode = ok ? 0 : 1;
 }

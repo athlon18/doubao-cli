@@ -1,41 +1,31 @@
 # doubao-ext
 
-`doubao-ext` 是桌面 App 原生 CDP 通道入口：它不走 Headless 网页，也不 spawn 官方原生二进制 `doubao -p`；而是直接连接已登录桌面 App 的调试端口（CDP），通过 App 页面自己的 `/chat/completion` 通道发送消息，并复用 App 的会话、模型和工作环境选择。
+`doubao-ext` 是本机官方豆包 CLI 原生 ACP 通道入口：它在当前账号的 `HOME` 下拉起 `doubao acp serve`，通过本机 stdio JSON-RPC 直接复用官方 CLI 的原生云端会话、模型和本地工具执行环境。不再使用桌面 App CDP、不再依赖远端 Windows 机器，也不走 Headless 网页 `/chat/completion` 或 `doubao -p`。
 
-## 远端设备路由
+## 工作方式
 
-当桌面 App 连接了另一个 App 设备（例如另一台 Linux 机器上的原生服务）时，请求需要在 `agent_task_param` / `task_input_json` 里带上：
-
-- `selected_device_id` / `task_input_json.selected_device.device_id`
-- `selected_app_id` / `task_input_json.selected_device.app_id=数字`
-- `local_device_id` 保持为发送端桌面 App 的设备 id（来自页面 runtime 参数）
-- `general_task_param.server_do_compare: true`，并且不发送 `agent_task_param_change` / `need_modify_conversation`，否则服务端会按发送端本地环境处理，工具落回本机
-
-这些字段由 `src/protocol.mjs` 的 `conversationExt` 在 `taskContext.deviceId` 存在时生成。
+- 启动官方 CLI 自带的本机 ACP 服务：`doubao acp serve`（子进程，stdio JSON-RPC）。
+- 新会话通过 ACP `session/new` 创建；续聊通过 `session/load` 载入已有会话（会先查询本机 ACP 会话映射，兼容旧数值 conversationId）。
+- 发送消息走 ACP `session/prompt`，回复文本来自 `session/update` 的 `agent_message_chunk`。
+- 工具调用由官方 CLI 原生引擎在 `workspace` 对应的本机环境执行；`FullAccess` 会切到 ACP `bypass_permissions` 模式，无需人工确认。
+- 会话结束后从官方 CLI 的本机存储解析回数值 `conversationId`，写回 `ext-state.json`，供 `--resume` 下次续聊。
 
 ## 配置
 
-- `DOUBAO_CDP_ENDPOINT`（或 `DOUBAO_EXT_CDP_ENDPOINT`）：桌面 App CDP 地址，默认 `http://127.0.0.1:9225`
-- `DOUBAO_DATA_DIR`：可选，桌面 App user-data 目录，用于读取 profile 元数据
-- `DOUBAO_EXT_DEVICE_ID`：新会话要路由到的目标设备 id；不设则使用当前桌面 App 本地环境
-- `DOUBAO_EXT_APP_ID`：目标设备上的 App id（纯数字）
-- `DOUBAO_EXT_DEVICE_NAME`：目标设备显示名
-- `DOUBAO_EXT_HOME_DIR`：`task_input_json.home_dir`
-
-续聊已存在会话时，如果没显式传环境变量，会沿用会话里已有的 `selected_device_id` / `selected_app_id`。
+- `DOUBAO_EXT_CLI`：可选，指定执行 `acp serve` 的 CLI 可执行文件；默认 `doubao`（从 `PATH` 查找）
+- `HOME`：决定使用哪个账号的 CLI 登录态与本机状态（独立账号用各自的 `runuser`/`HOME` 包装脚本）
 
 ## 用法
 
 ```bash
-# 新会话（本地桌面 App 环境）
+# 新会话
 doubao-ext --new -C /path/to/project --json "只回复 OK"
 
-# 新会话，路由到另一个已连接的 App 设备
-DOUBAO_EXT_DEVICE_ID=<device-id> DOUBAO_EXT_APP_ID=<app-id> \
-  doubao-ext --new -C /path/to/project --json "用本地终端执行 hostname 和 pwd"
-
-# 续会话
+# 续指定会话
 doubao-ext --resume <conversationId> -C /path/to/project --json "继续刚才的任务"
+
+# 不带 --new/--resume 时，自动续 ext-state.json 里记录的上一个会话
+doubao-ext -C /path/to/project --json "继续"
 ```
 
 兼容参数：
@@ -47,8 +37,8 @@ doubao-ext --resume <conversationId> -C /path/to/project --json "继续刚才的
 - `--model`、`--effort`、`--timeout <秒>`
 - `--runtime local`
 
-输出 JSON：`platform=app-cdp`、`conversationId`、`status=completed|failed`、`reply.text`，失败时带 `error` / `message`。
+输出 JSON：`platform=native-acp`、`conversationId`、`status=completed|failed`、`reply.text`，失败时带 `error` / `message`。
 
 ## 本地部署提示
 
-本地部署脚本可以把本机 CDP 地址、账号 profile 目录和目标设备 id 通过环境变量传给 `doubao-ext`，不要把这些值写进仓库源码。不同账号应使用各自的 App profile / 登录态，避免把消息发到其他账号的会话。
+本机部署脚本为每个账号设置独立的 `HOME` / `XDG_*` / `PATH`（例如通过 `runuser -u db2` 运行 db2 账号的 ext），不要把这些本机路径写进仓库源码。不同账号必须使用各自的 CLI 登录态，避免把消息发到其他账号的会话。
