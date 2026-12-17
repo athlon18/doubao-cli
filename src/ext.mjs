@@ -65,8 +65,7 @@ export function extArguments(argv, conversationId = null) {
     args.push('--permission', 'FullAccess');
   }
   if (optionIndex(args, '--permission') === null) args.push('--permission', 'FullAccess');
-  const creatingNew = !resume && (forceNew || !conversationId);
-  if (creatingNew && optionIndex(args, '--model') === null) args.push('--model', '豆包 2.1 Lite');
+  if (optionIndex(args, '--model') === null) args.push('--model', '豆包 2.1 Lite');
   const background = optionIndex(args, '--background') !== null || optionIndex(args, '--async') !== null;
   for (const flag of ['--background', '--async']) {
     const index = optionIndex(args, flag);

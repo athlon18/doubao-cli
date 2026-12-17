@@ -23,15 +23,15 @@ test('doubao-ext continues the saved conversation by default', () => {
   assert.deepEqual(args.slice(0, 4), ['headless', 'sessions', 'send', '38459544191189762']);
   assert.equal(valueOf(args, '--runtime'), 'local');
   assert.equal(valueOf(args, '--permission'), 'FullAccess');
-  assert.equal(valueOf(args, '--model'), undefined);
+  assert.equal(valueOf(args, '--model'), '豆包 2.1 Lite');
   assert.ok(args.includes('hello'));
   assert.ok(args.includes('--wait'));
 });
 
-test('doubao-ext --resume targets an explicit conversation without a model override', () => {
+test('doubao-ext --resume targets an explicit conversation with the verified model by default', () => {
   const args = extArguments(['--resume', '38460954987225858', 'hello', '--json']);
   assert.deepEqual(args.slice(0, 4), ['headless', 'sessions', 'send', '38460954987225858']);
-  assert.equal(valueOf(args, '--model'), undefined);
+  assert.equal(valueOf(args, '--model'), '豆包 2.1 Lite');
   assert.ok(args.includes('--json'));
   assert.ok(args.includes('--wait'));
 });

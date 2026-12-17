@@ -9,7 +9,7 @@
 - 默认 `--mode work --runtime local`：云端生成任务，工具调用（Bash / Read / Write / Edit / Glob / Grep 等）在本机 `--workspace` 执行。
 - 默认 `--permission FullAccess` 且非交互自动确认（与手机 App 办公模式「全部允许」一致）；想逐次询问可加 `--ask`。
 - 默认等待任务完成；`--background` / `--async` 可改为后台提交。
-- 新建会话默认使用已验证可调用本地工具的 `豆包 2.1 Lite`；续聊/`--resume` 保留该会话原模型。
+- 未显式指定 `--model` 时默认使用已验证可调用本地工具的 `豆包 2.1 Lite`（续聊/`--resume` 也可以单轮指定模型）。
 - 接受桌面 CLI 兼容参数：`-C/--cwd <dir>`、`--output-format json`、`--permission-mode always_allow`、`--resume <conversationId>`。
 
 ## 用法
