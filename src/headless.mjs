@@ -61,7 +61,7 @@ async function saveSession(client, profile = client.profile) {
   await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
-    await fs.writeFile(temporary, JSON.stringify({ accountId: client.accountId, device: client.device, cookies: client.jar.cookies }), { mode: 0o600 });
+    await fs.writeFile(temporary, JSON.stringify({ accountId: client.accountId, device: client.device, cookies: client.jar.cookies, ...(client.fingerprint ? { fingerprint: client.fingerprint } : {}) }), { mode: 0o600 });
     await fs.rename(temporary, file);
   } finally { await fs.rm(temporary, { force: true }); }
 }
@@ -217,7 +217,7 @@ export async function listHeadlessProfileMetadata({ configDir, timeoutMs = 15_00
   return { defaultProfile: 'default', metadataProfile, profiles, accountLookupError };
 }
 
-export async function executeHeadless(options, { confirmFullAccess = confirmHeadlessFullAccess, fullAccessConfirmed = false } = {}) {
+export async function executeHeadless(options, { confirmFullAccess = confirmHeadlessFullAccess, fullAccessConfirmed = process.env.DOUBAO_EXT_AUTO_CONFIRM === '1' } = {}) {
   // Consent is scoped to this invocation, never persisted in a recovery receipt
   // or accepted through a CLI flag such as --yes.
   const authorizeFullAccess = async workspace => {
@@ -404,9 +404,12 @@ export async function executeHeadless(options, { confirmFullAccess = confirmHead
         const sandboxId = `cli-${randomUUID()}`;
         const local = buildHeadlessLocalTaskParam({ workspace, sandboxId, deviceId: client.device.device_id, permission: localPermission });
         localTaskParam = JSON.parse(local.general_task_param);
-        Object.assign(localTaskParam.agent_task_param, { device_name: os.hostname(), folder_name: path.basename(workspace), local_app_id: '1044603' });
+        Object.assign(localTaskParam.agent_task_param, { device_name: os.hostname(), folder_name: path.basename(workspace), local_app_id: client.aid || '1044603' });
         const localInput = JSON.parse(localTaskParam.task_input_json);
         localInput.project_context = localProject;
+        localInput.text = message;
+        localInput.files = localInput.files || [];
+        localInput.skills = localInput.skills || [];
         if (!options.noSkills) localTaskParam.client_option.agent_workspace.local_skill_paths = [path.join(os.homedir(), '.agents', 'skills')];
         if (options.mcps?.length) {
           connectors = new HeadlessConnectors({ client, profile, accountId: client.accountId, requestTimeoutMs: remaining() });

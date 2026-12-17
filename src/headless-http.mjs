@@ -81,13 +81,15 @@ export function newDevice(randomBytesImpl = randomBytes) {
 }
 
 export class HeadlessClient {
-  constructor({ cookies = [], device = newDevice(), accountId, fetchImpl = fetch } = {}) {
+  constructor({ cookies = [], device = newDevice(), accountId, fetchImpl = fetch, fingerprint } = {}) {
     this.jar = cookies instanceof CookieJar ? cookies : new CookieJar(cookies);
     const validId = value => typeof value === 'string' && /^[1-9]\d{0,18}$/u.test(value)
-      && BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
+      && BigInt(value) <= 9223372036854775807n;
     // Repair metadata created by older versions before starting new tasks.
     this.device = validId(device?.web_id) && validId(device?.device_id) ? device : newDevice();
     this.accountId = accountId;
+    this.fingerprint = fingerprint && typeof fingerprint === 'object' ? fingerprint : null;
+    this.aid = String(this.fingerprint?.query?.aid || '1044603');
     this.fetchImpl = fetchImpl;
   }
   async request(route, { method = 'GET', params = {}, body, headers = {}, timeoutMs = 10000, signal } = {}) {
@@ -95,15 +97,31 @@ export class HeadlessClient {
     // Work's protocol revision enables structured messages and its model catalog.
     // This is adapter compatibility metadata; no desktop executable is used.
     const passport = url.pathname.startsWith('/passport/') || url.pathname === '/';
+    const fp = this.fingerprint && typeof this.fingerprint === 'object' ? this.fingerprint : null;
+    const fpQuery = fp?.query && typeof fp.query === 'object' && !Array.isArray(fp.query) ? fp.query : {};
     for (const [key, value] of Object.entries({ aid: passport ? '497858' : '1044603', device_platform: 'web', samantha_web: '1',
       ...(!passport ? { pc_version: HEADLESS_PROTOCOL_VERSION, doubao_pc_version: HEADLESS_PROTOCOL_VERSION } : {}),
-      version_code: '20800', language: 'zh', region: 'CN', sys_region: 'CN', ...this.device, ...params })) {
+      version_code: '20800', language: 'zh', region: 'CN', sys_region: 'CN', ...this.device, ...fpQuery, ...params })) {
       url.searchParams.set(key, String(value));
     }
+    if (!passport && typeof fp?.msToken === 'string' && fp.msToken && !url.searchParams.has('msToken')) url.searchParams.set('msToken', fp.msToken);
     const cookie = this.jar.header(url);
     const csrf = cookie.split('; ').find(item => item.startsWith('passport_csrf_token='))?.slice('passport_csrf_token='.length);
+    const browserHeaders = fp ? {
+      'user-agent': fp.userAgent || 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36',
+      accept: fp.accept || '*/*',
+      'accept-language': fp.acceptLanguage || 'zh-CN,zh;q=0.9',
+      'sec-ch-ua': fp.secChUa || '"Not-A.Brand";v="24", "Chromium";v="146"',
+      'sec-ch-ua-mobile': '?0',
+      'sec-ch-ua-platform': fp.secChUaPlatform || '"Linux"',
+      'sec-fetch-dest': 'empty', 'sec-fetch-mode': 'cors', 'sec-fetch-site': 'same-origin',
+      'agw-js-conv': 'str',
+      referer: fp.referer || 'https://www.doubao.com/chat/',
+      'x-flow-trace': `${randomBytes(8).toString('hex')}-${randomBytes(8).toString('hex')}-01`,
+      ...(passport ? {} : { 'last-event-id': 'undefined' }),
+    } : {};
     const response = await this.fetchImpl(url.href, { method, redirect: 'manual',
-      headers: { ...headers, ...(cookie ? { cookie } : {}), ...(csrf ? { 'x-tt-passport-csrf-token': csrf } : {}) },
+      headers: { ...browserHeaders, ...headers, ...(cookie ? { cookie } : {}), ...(csrf ? { 'x-tt-passport-csrf-token': csrf } : {}) },
       body, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(Math.max(1, Math.ceil(timeoutMs)))])
         : AbortSignal.timeout(Math.max(1, Math.ceil(timeoutMs))) });
     for (const value of response.headers.getSetCookie?.() || []) this.jar.set(value, url);

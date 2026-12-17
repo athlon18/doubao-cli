@@ -786,6 +786,7 @@ export class HeadlessLocalRuntime {
   async handleFrame(frame) {
     await this.journalReady;
     if (!frame || typeof frame !== 'object') return;
+    if (process.env.DUBAO_EXT_DEBUG) console.error('[ext-debug] frame', JSON.stringify(frame).slice(0, 3000));
     const eventType = Number(frame.event_type);
     const kind = eventType === 1 ? 'TOOL_CALL' : eventType === 2 ? 'COMMAND' : eventType === 3 ? 'HEARTBEAT' : frame.type;
     if (kind === 'HEARTBEAT') return;
@@ -822,7 +823,9 @@ export class HeadlessLocalRuntime {
     const record = { status: 'started', inputFingerprint: call.inputFingerprint, result: null, recovered: false };
     this.records.set(call.id, record);
     await this.persistJournal();
+    if (process.env.DUBAO_EXT_DEBUG) console.error('[ext-debug] tool call', call.id, call.name, JSON.stringify(call.input).slice(0, 1000));
     const result = await this.execute(call).catch(error => errorResult(call.id, call.name, 'TOOL_EXECUTION_FAILED', `Local tool execution failed: ${error.message || error}`));
+    if (process.env.DUBAO_EXT_DEBUG) console.error('[ext-debug] tool result', call.id, call.name, JSON.stringify(result).slice(0, 1000));
     record.result = result;
     record.status = 'upload_failed';
     await this.persistJournal();
