@@ -17,7 +17,7 @@ export function appModule(req, kind) {
       && (s.includes('Wp:') || s.includes('QY:') && s.includes('getAsyncStore instead')) },
     runtimeSelection: { ids: [438244], match: s => (s.includes('getInputToolConversationRuntimeEnvironment:') && s.includes('getInputToolConversationStateSnapshot:'))
       || (s.includes('subscribeInputToolConversationRuntimeEnvironment:') && s.includes('conversationStateByScopeId')
-        && /\bZE:\w+=>/u.test(s) && s.includes('field:"selectedDevice"')) },
+        && s.includes('field:"selectedDevice"')) },
     attachments: { ids: [284642, 109595], match: s => s.includes('attachmentStatesSelector:')
       && s.includes('attachmentsMap') && s.includes('attachmentsStore')
       && (/getAttachmentActions:\(\)=>[\w$]+(?:,|\})/u.test(s)
@@ -59,10 +59,12 @@ export function appModule(req, kind) {
     if (kind === 'attachments' && module.DL && !module.getAttachmentActions) {
       return { getAttachmentActions: module.DL, getAttachmentStates: module.uO, getAttachmentsKeys: module._5 };
     }
-    const aliases = { stores: ['Wp', 'QY'], runtimeSelection: ['getInputToolConversationRuntimeEnvironment', 'ZE'],
+    const aliases = { stores: ['Wp', 'QY'], runtimeSelection: ['getInputToolConversationRuntimeEnvironment', 'N', 'ZE'],
       attachmentBlock: ['S', 'q'], sandbox: ['H', 'o'], projects: ['th', 'Vc'], projectDevice: ['U', 'N'] };
-    const [name, alias] = aliases[kind] ?? [];
-    return name && !module[name] ? { ...module, [name]: module[alias] } : module;
+    const [name, ...aliasIds] = aliases[kind] ?? [];
+    if (!name || module[name]) return module;
+    const alias = aliasIds.find(key => module[key]);
+    return alias ? { ...module, [name]: module[alias] } : module;
   };
   for (const id of def.ids) if (req.m[id] && def.match(req.m[id].toString())) return load(id);
   const matches = Object.entries(req.m).filter(([, f]) => def.match(f.toString()));

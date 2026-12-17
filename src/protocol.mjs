@@ -125,6 +125,7 @@ export function conversationExt(model, localMessageId, workspace, options = {}) 
   const sandboxAuthType = resolvePermission(options.permission);
   const context = options.taskContext;
   const cloud = context?.runtime === 'cloud';
+  const selectedDevice = Boolean(context?.deviceId && context?.selectedDevice && !cloud);
   const gtp = {
     action: 0,
     thread_local_message_id: [localMessageId],
@@ -148,21 +149,34 @@ export function conversationExt(model, localMessageId, workspace, options = {}) 
       device_name: context?.deviceName || os.hostname(),
       folder_name: context ? path.basename(workspace || '') : '',
       local_app_id: currentApp().aid,
-      local_device_id: context?.deviceId || options.deviceId || '',
+      local_device_id: options.deviceId || context?.deviceId || '',
       workspace,
+      // App runtime selection: selected_device_id/app_id tell the server
+      // which connected App device should run the task instead of the
+      // sender's local desktop App.
+      ...(selectedDevice ? {
+        selected_device_id: context.deviceId,
+        selected_app_id: context.localAppId || currentApp().aid,
+      } : {}),
     },
     // MCP follow-ups apply this turn's permission even when the UI has stale state.
     agent_task_param_change: { runtime_changed: false, device_changed: false, sandbox_auth_type_changed: Boolean(options.updatePermission) },
     need_modify_conversation: Boolean(options.updatePermission),
     task_input_json: JSON.stringify({
+      ...(selectedDevice ? { selected_device: {
+        app_id: Number(context.localAppId || currentApp().aid),
+        device_id: context.deviceId,
+        device_class: 2,
+      } } : {}),
       agents_md: { files: [], state: 2 },
       schema_version: 1,
-      home_dir: HOME,
+      home_dir: context?.homeDir || HOME,
       project_context: context?.projectContext || {},
       localConnectors: options.localConnectors || [],
     }),
   };
   if (context) {
+    if (selectedDevice) gtp.server_do_compare = true;
     if (cloud) {
       gtp.runtime_type = 1;
       gtp.agent_task_param = { runtime_type: 1 };
@@ -174,7 +188,8 @@ export function conversationExt(model, localMessageId, workspace, options = {}) 
     const existing = Boolean(options.existingConversation);
     gtp.agent_task_param_change = {
       runtime_changed: existing && previous.runtime_type !== next.runtime_type,
-      device_changed: existing && ((previous.local_device_id || '') !== (next.local_device_id || '') || (previous.local_app_id || '') !== (next.local_app_id || '')),
+      device_changed: existing && ((previous.local_device_id || '') !== (next.local_device_id || '') || (previous.local_app_id || '') !== (next.local_app_id || '')
+        || (previous.selected_device_id || '') !== (next.selected_device_id || '') || (previous.selected_app_id || '') !== (next.selected_app_id || '')),
       sandbox_auth_type_changed: existing && previous.sandbox_auth_type !== next.sandbox_auth_type,
     };
     const projectChanged = existing && (context.previousProjectId || '') !== (context.projectId || '');
@@ -184,6 +199,13 @@ export function conversationExt(model, localMessageId, workspace, options = {}) 
       const skill = context.enterpriseSkill;
       gtp.selected_skills = [skill.name];
       gtp.skill_selections = [{ name: skill.name, skill_type: skill.type, skill_id: skill.externalId }];
+    }
+    // Match the App UI payload for remote environment selection: the server
+    // routes by server_do_compare + selected_device and does not expect the
+    // conversation-modification fields on an existing conversation.
+    if (selectedDevice) {
+      delete gtp.agent_task_param_change;
+      delete gtp.need_modify_conversation;
     }
   }
   if (options.goalId) {
