@@ -208,7 +208,7 @@ async function waitForIdleConversation(client, conversationId, deadline) {
   }
 }
 
-async function listHeadlessProfileMetadata({ configDir, timeoutMs = 15_000, clientFactory, metadataReader = headlessProfileMetadata } = {}) {
+export async function listHeadlessProfileMetadata({ configDir, timeoutMs = 15_000, clientFactory, metadataReader = headlessProfileMetadata } = {}) {
   const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
   const remaining = () => {
     const value = deadline - Date.now();
