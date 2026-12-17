@@ -6,7 +6,8 @@
   "type": "module",
   "bin": {
     "doubao": "bin/doubao.mjs",
-    "doubao-ext": "bin/doubao-ext.mjs"
+    "doubao-ext": "bin/doubao-ext.mjs",
+    "doubao-sandbox": "bin/doubao-sandbox.mjs"
   },
   "files": [
     "bin",
