@@ -15,7 +15,7 @@ doubao-ext --runtime cloud --list-devices
 doubao-ext --runtime cloud --list-sessions
 ```
 
-文档：`docs/ext.md`、`docs/cloud-dispatch.md`。
+文档：`docs/ext.md`、`docs/cloud-dispatch.md`。cloud 运行时的登录态独立保存在 `~/.config/doubao-cloud-dispatch/cookies.json`，不依赖外部 doubao2api / 二维码登录服务。
 
 ## Install
 

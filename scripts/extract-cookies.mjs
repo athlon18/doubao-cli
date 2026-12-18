@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 从本机 Chromium/Chrome 的 Cookies SQLite 文件里解出豆包域名的 cookie（Linux 默认密钥 v10）。
 // 用法: node scripts/extract-cookies.mjs <Cookies 文件路径> [输出文件]
-//   例: node scripts/extract-cookies.mjs /data/opt/doubao2api/browser_data/Default/Cookies ~/.config/doubao-cloud-dispatch/cookies.json
+//   例: node scripts/extract-cookies.mjs /path/to/Default/Cookies ~/.config/doubao-cloud-dispatch/cookies.json
+//   任意已登录豆包 www.doubao.com 的 Chromium/Chrome profile 均可，不需要 doubao2api
 // 说明: 只在你自己的机器上、针对自己的登录态使用；输出文件权限 600，切勿提交到 git。
 import fs from 'node:fs';
 import os from 'node:os';

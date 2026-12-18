@@ -77,12 +77,14 @@ dcd sessions
 
 ## Cookie / 环境变量
 
-```bash
-# 从本机 Chromium/Chrome Cookies 文件导出（Linux 默认密钥 v10）
-node scripts/extract-cookies.mjs /path/to/Default/Cookies
-# 默认写到 ~/.config/doubao-cloud-dispatch/cookies.json（600）
+`--runtime cloud` 只读自己的 `cookies.json`，运行时不依赖任何外部登录服务或浏览器进程；旧 doubao2api / QR 登录页已归档移除（见 `/data/backup/doubao-archive-20261219`）。当前 cookie 是从旧 Chromium profile 导出的一次性会话快照，过期后重新登录任意 Chromium/Chrome 并再次导出即可。
 
-export DCD_COOKIE_FILE=/data/homelab/var/doubao-sign/doubao-cookies.json
+```bash
+# 从已登录豆包的 Chromium/Chrome Cookies 文件导出（Linux 默认密钥 v10）
+node scripts/extract-cookies.mjs /path/to/Default/Cookies
+# 默认写到 ~/.config/doubao-cloud-dispatch/cookies.json（600），可用 DCD_COOKIE_FILE 覆盖
+
+export DCD_COOKIE_FILE=/root/.config/doubao-cloud-dispatch/cookies.json
 # 或 DCD_COOKIE='sessionid=...; sessionid_ss=...; ...'
 ```
 
