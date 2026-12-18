@@ -6,13 +6,16 @@
   "type": "module",
   "bin": {
     "doubao": "bin/doubao.mjs",
-    "doubao-ext": "bin/doubao-ext.mjs"
+    "doubao-ext": "bin/doubao-ext.mjs",
+    "dcd": "bin/dcd.mjs"
   },
   "files": [
     "bin",
     "dist",
     "src",
-    "docs"
+    "scripts",
+    "docs",
+    "samples"
   ],
   "scripts": {
     "build": "node scripts/build.mjs",
@@ -48,6 +51,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.1",
     "commander": "13.1.0",
+    "jsdom": "31.3.0",
     "pngjs": "7.0.0",
     "qrcode-terminal": "^0.12.0"
   },

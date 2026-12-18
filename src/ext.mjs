@@ -13,21 +13,32 @@ const PERMISSIONS = new Map([
   ['ask_always', 'AlwaysAsk'],
 ]);
 
-const APP_HELP = `doubao-ext — Doubao native ACP backend
+const APP_HELP = `doubao-ext — Doubao unified execution entry (local native ACP + cloud dispatch)
 
 Usage:
   doubao-ext [--new | --resume <conversationId>] [-C <workspace>] [--json] <prompt>
+  doubao-ext --runtime cloud [--new | --resume <conversationId>] [--device <id>] [--json] <prompt>
+
+Runtime:
+  local (default)           run prompt through local "doubao acp serve"
+  cloud                     create/continue a Doubao Work cloud task and dispatch localTool
+                            to the selected device (e.g. 贾维斯 .11), with CLI-managed session state
 
 Options:
+  --runtime <local|cloud>   execution backend (default: local)
   --new                     start a new conversation
   --resume, -r <id>         continue an existing conversation
-  -C, --workspace, --cwd    requested workspace directory
+  -C, --workspace, --cwd    requested workspace directory (local runtime)
+  --device <id>             cloud target device id (default env DCD_DEVICE_ID or 贾维斯)
+  --app <id>                cloud target app id (default env DCD_APP_ID or 1072024)
+  --chat                    cloud runtime: use normal chat mode instead of work task (debug)
+  --list-devices            cloud runtime: list devices and exit
+  --list-sessions           cloud runtime: list saved cloud sessions and exit
   --permission-mode <mode>  FullAccess / AskOnRisk / AlwaysAsk (compat: always_allow)
   --timeout <seconds>       completion timeout (default 3600)
   --json, --output-format   print JSON result
-  --model <name|id>         accepted for compatibility
+  --model <name|id>         model key (cloud: model_item_key)
   --effort <level>          accepted for compatibility
-  --runtime local           accepted for compatibility
   --wait                    accepted for compatibility
   --mode work               accepted for compatibility
   --help, -h                show this help
@@ -37,6 +48,8 @@ Environment:
   HOME                      selects the account whose native CLI state is used
   JW_WORKSPACE              if set, hard-locks the only allowed workspace directory
   JW_LOCK_WORKSPACE         set to 1 to enforce JW_WORKSPACE (default path: /home/cliworker/work)
+  DCD_COOKIE_FILE / DCD_COOKIE, DCD_STATE_FILE, DCD_DEVICE_ID / DCD_APP_ID
+                            cloud runtime cookie/session/device overrides
 `;
 
 function valueAfter(argv, index, flag) {
@@ -49,7 +62,8 @@ export function parseExtArgs(argv) {
   const opts = {
     help: false, forceNew: false, resume: null, workspace: undefined,
     json: false, timeoutSec: 3600, permission: 'FullAccess', prompt: '',
-    model: undefined, effort: undefined,
+    model: undefined, effort: undefined, runtime: 'local', device: undefined,
+    app: undefined, chat: false, listDevices: false, listSessions: false,
   };
   let explicitResume = false;
   const promptParts = [];
@@ -72,6 +86,15 @@ export function parseExtArgs(argv) {
       opts.workspace = valueAfter(argv, i, token); i += 1; continue;
     }
     if (token === '--json') { opts.json = true; continue; }
+    if (token === '--chat') { opts.chat = true; continue; }
+    if (token === '--list-devices') { opts.listDevices = true; continue; }
+    if (token === '--list-sessions') { opts.listSessions = true; continue; }
+    if (token === '--device') { opts.device = valueAfter(argv, i, token); i += 1; continue; }
+    if (token === '--app') {
+      const value = valueAfter(argv, i, token);
+      if (!/^\d+$/u.test(value)) throw new Error(`invalid app id: ${value}`);
+      opts.app = Number(value); i += 1; continue;
+    }
     if (token === '--output-format') {
       const value = valueAfter(argv, i, token);
       if (value !== 'json' && value !== 'text') throw new Error('doubao-ext supports --output-format json only');
@@ -96,7 +119,7 @@ export function parseExtArgs(argv) {
     if (token === '--runtime') {
       const value = valueAfter(argv, i, token);
       if (!['local', 'cloud'].includes(value)) throw new Error(`invalid runtime: ${value}`);
-      i += 1; continue;
+      opts.runtime = value; i += 1; continue;
     }
     if (token === '--wait') continue;
     if (token === '--background' || token === '--async') throw new Error('doubao-ext is synchronous; background is not supported');
@@ -106,6 +129,10 @@ export function parseExtArgs(argv) {
   if (opts.help) return opts;
   if (opts.forceNew && explicitResume) throw new Error('--new and --resume cannot be used together');
   if (opts.forceNew) opts.resume = null;
+  if (opts.listDevices || opts.listSessions) {
+    if (opts.runtime !== 'cloud') throw new Error('--list-devices/--list-sessions require --runtime cloud');
+    return opts;
+  }
   opts.prompt = promptParts.join(' ');
   if (!opts.prompt) throw new Error('a prompt is required');
   return opts;
@@ -508,6 +535,118 @@ export async function runNativeAcp(opts) {
   return { conversationId, workspace, ...result };
 }
 
+function cloudFailure(opts, conversationId, error) {
+  const out = {
+    platform: 'cloud-dispatch',
+    runtime: 'cloud',
+    conversationId: conversationId || null,
+    status: 'failed',
+    reply: null,
+    error: error?.code || error?.name || 'cloud_dispatch_error',
+    message: error?.message || String(error),
+  };
+  if (opts.json) process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+  else process.stderr.write((out.message || out.error) + '\n');
+  process.exitCode = 1;
+}
+
+export async function runCloudExt(opts) {
+  let cloud;
+  let conversationId = null;
+  try {
+    cloud = await import('./cloud/index.mjs');
+    const { dispatch, listDevices, createSigner, rememberDispatch, resolveSession, listSessions, defaultStateFile, resolveTarget } = cloud;
+    const stateFile = defaultStateFile();
+
+    if (opts.listSessions) {
+      const rows = listSessions(stateFile);
+      if (opts.json) process.stdout.write(JSON.stringify({ platform: 'cloud-dispatch', runtime: 'cloud', file: stateFile, sessions: rows }, null, 2) + '\n');
+      else if (!rows.length) process.stdout.write(`(暂无保存的云会话) ${stateFile}\n`);
+      else for (const s of rows) process.stdout.write(`${s.conversationId}\tlast=${s.lastMessageIndex}\tturns=${s.turns || 0}\tupdated=${s.updatedAt || ''}\t${s.title || ''}\n`);
+      return;
+    }
+
+    if (opts.listDevices) {
+      const r = await listDevices({});
+      if (opts.json) { process.stdout.write(JSON.stringify(r, null, 2) + '\n'); return; }
+      const arr = r?.data?.devices || r?.data?.device_list || r?.devices || (Array.isArray(r?.data) ? r.data : []);
+      if (!arr.length) { process.stdout.write(JSON.stringify(r, null, 2).slice(0, 2000) + '\n'); return; }
+      for (const d of arr) {
+        const id = d.device_id || d.deviceId || d.id || '-';
+        const name = d.device_name || d.deviceName || d.name || '';
+        const osName = d.os_version || d.os || d.platform || '';
+        process.stdout.write(`${id}\t${name}\t${osName}\t${d.authorized === false ? '未授权' : '已授权'}\tapp=${d.app_id || d.appId || ''}\n`);
+      }
+      return;
+    }
+
+    const last = opts.forceNew ? null : (opts.resume ? null : resolveSession('last', stateFile));
+    conversationId = opts.forceNew ? null : (opts.resume || last?.conversationId || null);
+    const session = conversationId ? resolveSession(conversationId, stateFile) : null;
+    if (conversationId && !session) {
+      const err = new Error(`no local cloud session state for ${conversationId}（先 --new 新建，或用已保存的会话 id）`);
+      err.code = 'conversation_not_found';
+      throw err;
+    }
+
+    const target = resolveTarget({
+      selectedDeviceId: opts.device,
+      selectedAppId: opts.app,
+      modelItemKey: opts.model,
+    });
+    const signer = await createSigner();
+    try {
+      const res = await dispatch({
+        text: opts.prompt,
+        conversationId: conversationId || undefined,
+        lastSectionId: session?.sectionId,
+        lastMessageIndex: session?.lastMessageIndex,
+        signer,
+        selectedDeviceId: target.selectedDeviceId,
+        selectedAppId: target.selectedAppId,
+        modelItemKey: target.modelItemKey,
+        workTask: !opts.chat,
+        timeoutMs: opts.timeoutSec * 1000,
+      });
+      const saved = rememberDispatch(res, {
+        file: stateFile,
+        prompt: opts.prompt,
+        deviceId: target.selectedDeviceId,
+        appId: target.selectedAppId,
+        modelItemKey: target.modelItemKey,
+      });
+      const replyText = res.text || res.brief || '';
+      const ok = res.ok === true;
+      if (opts.json) {
+        const out = {
+          platform: 'cloud-dispatch',
+          runtime: 'cloud',
+          conversationId: res.conversationId,
+          workspace: opts.workspace || null,
+          sectionId: res.sectionId,
+          lastMessageIndex: saved.lastMessageIndex,
+          status: ok ? 'completed' : 'failed',
+          reply: ok ? { text: replyText } : (replyText ? { text: replyText } : null),
+          toolCalls: res.toolCalls || [],
+          finishReason: res.finishReason || '',
+          durationMs: res.durationMs,
+          ...(ok ? {} : { error: res.finishReason || 'cloud_dispatch_failed', message: replyText || 'cloud dispatch did not complete' }),
+        };
+        process.stdout.write(JSON.stringify(out, null, 2) + '\n');
+      } else if (ok) {
+        process.stdout.write(replyText.endsWith('\n') ? replyText : `${replyText}\n`);
+      } else {
+        process.stderr.write(`${replyText || 'cloud dispatch did not complete'}\n`);
+      }
+      process.exitCode = ok ? 0 : 1;
+    } finally {
+      signer.close?.();
+    }
+  } catch (error) {
+    cloudFailure(opts, conversationId, error);
+  }
+}
+
 export async function runExt(argv) {
   let opts;
   try {
@@ -522,6 +661,10 @@ export async function runExt(argv) {
   }
   if (opts.help) {
     process.stdout.write(APP_HELP);
+    return;
+  }
+  if (opts.runtime === 'cloud') {
+    await runCloudExt(opts);
     return;
   }
 

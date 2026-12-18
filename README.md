@@ -1,5 +1,22 @@
 # doubao CLI
 
+## doubao-ext（统一执行入口，已并入原 DCD）
+
+`bin/doubao-ext.mjs` 是豆包统一执行入口：默认 `--runtime local` 走本机 `doubao acp serve`，`--runtime cloud` 走豆包工作云会话派单（原 `doubao-cloud-dispatch` / DCD，代码在 `src/cloud/`，不再单独维护第二个项目）。`bin/dcd.mjs` 仅保留旧命令兼容别名。
+
+```bash
+# local ACP
+doubao-ext --new -C /path/to/workspace --json "执行任务"
+# cloud：新建 / 自动续聊最近 / 续聊指定会话
+doubao-ext --runtime cloud --new --json "在贾维斯上执行 hostname"
+doubao-ext --runtime cloud --json "再执行一次 date"
+doubao-ext --runtime cloud --resume <conversationId> --json "继续任务"
+doubao-ext --runtime cloud --list-devices
+doubao-ext --runtime cloud --list-sessions
+```
+
+文档：`docs/ext.md`、`docs/cloud-dispatch.md`。
+
 ## Install
 
 Node.js 22+. Desktop: macOS + DoubaoWork.app or Doubao.app. Headless: Linux or macOS.

@@ -83,3 +83,21 @@ test('acpModeForPermission maps ext permissions to native ACP modes', () => {
   assert.equal(acpModeForPermission('AskOnRisk'), 'auto');
   assert.equal(acpModeForPermission('AlwaysAsk'), 'default');
 });
+
+test('parseExtArgs supports cloud runtime flags and management commands', () => {
+  const opts = parseExtArgs(['--runtime', 'cloud', '--new', '--json', '--device', '2108185145512795', '--app', '1072024', '--chat', 'hello']);
+  assert.equal(opts.runtime, 'cloud');
+  assert.equal(opts.forceNew, true);
+  assert.equal(opts.json, true);
+  assert.equal(opts.device, '2108185145512795');
+  assert.equal(opts.app, 1072024);
+  assert.equal(opts.chat, true);
+  assert.equal(opts.prompt, 'hello');
+
+  const list = parseExtArgs(['--runtime', 'cloud', '--list-devices', '--json']);
+  assert.equal(list.listDevices, true);
+  assert.equal(list.prompt, '');
+  const sessions = parseExtArgs(['--runtime', 'cloud', '--list-sessions']);
+  assert.equal(sessions.listSessions, true);
+  assert.throws(() => parseExtArgs(['--list-devices']), /require --runtime cloud/u);
+});

@@ -1,44 +1,81 @@
-# doubao-ext
+# 豆包统一执行入口（doubao-ext）
 
-`doubao-ext` 是本机官方豆包 CLI 原生 ACP 通道入口：它在当前账号的 `HOME` 下拉起 `doubao acp serve`，通过本机 stdio JSON-RPC 直接复用官方 CLI 的原生云端会话、模型和本地工具执行环境。不再使用桌面 App CDP、不再依赖远端 Windows 机器，也不走 Headless 网页 `/chat/completion` 或 `doubao -p`。
+现行统一入口是 `/usr/local/bin/doubao-ext`，实现仓库在 `/data/doubao-ext`。CLI1 与 CLI2 共用同一套实现，CLI2 通过 `/usr/local/bin/doubao2-ext` 切换到 db2 的独立 HOME/XDG 后执行。
+
+项目已合并原 DCD（`doubao-cloud-dispatch`）：同一入口通过 `--runtime local|cloud` 选择本机 ACP 或豆包工作云会话派单，不再维护两个独立项目。
+
+## 入口与账号
+
+| 入口 | 账号环境 | 说明 |
+|---|---|---|
+| `/usr/local/bin/doubao-ext` | CLI1（root） | 标准入口 |
+| `/usr/local/bin/doubao2-ext` | CLI2（db2，独立 HOME/XDG） | CLI2 包装器，只做账号环境隔离 |
 
 ## 工作方式
 
-- 启动官方 CLI 自带的本机 ACP 服务：`doubao acp serve`（子进程，stdio JSON-RPC）。
-- 新会话通过 ACP `session/new` 创建；续聊通过 `session/load` 载入已有会话（会先查询本机 ACP 会话映射，兼容旧数值 conversationId）。
-- 发送消息走 ACP `session/prompt`，回复文本来自 `session/update` 的 `agent_message_chunk`。
-- 工具调用由官方 CLI 原生引擎在 `workspace` 对应的本机环境执行；`FullAccess` 会切到 ACP `bypass_permissions` 模式，无需人工确认。
-- 会话结束后从官方 CLI 的本机存储解析回数值 `conversationId`，写回 `ext-state.json`，供 `--resume` 下次续聊。
+### local（默认）
 
-## 配置
+- 在当前 `HOME` 下启动本机 `doubao acp serve`，通过 stdio JSON-RPC 通信。
+- 新会话使用 `session/new`；续聊使用 `session/load`，并通过本机会话映射兼容数值 `conversationId`。
+- 发送消息使用 `session/prompt`，回复文本从 `session/update` 的 `agent_message_chunk` 汇总。
+- 工具调用由当前账号的本机执行环境完成；`FullAccess` 映射到 `bypass_permissions`，`AskOnRisk` 映射到 `auto`，`AlwaysAsk` 映射到 `default`。
+- 成功后把数值 `conversationId` 写回 `$HOME/.local/share/doubao_cli/ext-state.json`，供下次自动续聊。
 
-- `DOUBAO_EXT_CLI`：可选，指定执行 `acp serve` 的 CLI 可执行文件；默认 `doubao`（从 `PATH` 查找）
-- `HOME`：决定使用哪个账号的 CLI 登录态与本机状态（独立账号用各自的 `runuser`/`HOME` 包装脚本）
+### cloud（原 DCD，已并入）
+
+- 模拟豆包工作桌面端调用 `POST https://www.doubao.com/chat/completion`，默认创建豆包工作「新工作任务」（工作模式 `conversation_mode=2`），在请求里选择目标设备（默认贾维斯 `.11`）。
+- 云端把 `localTool` 任务下发给目标设备上的豆包工作客户端执行，CLI 聚合 SSE 返回；不依赖浏览器/CDP。
+- 会话状态存 `$HOME/.config/doubao-cloud-dispatch/sessions.json`（`DCD_STATE_FILE` 可覆盖），每次成功后自动更新 `sectionId / lastMessageIndex`；续聊默认用最近会话，无需手传 section/index。
+- 详细协议、环境变量与限制见 [cloud-dispatch.md](cloud-dispatch.md)。
 
 ## 用法
 
 ```bash
-# 新会话
-doubao-ext --new -C /path/to/project --json "只回复 OK"
+# local：新会话 / 续指定会话 / 自动续上一次
+doubao-ext --new -C /data/homelab --json "执行任务"
+doubao-ext --resume <conversationId> -C /data/homelab --json "继续任务"
+doubao-ext -C /data/homelab --json "继续"
 
-# 续指定会话
-doubao-ext --resume <conversationId> -C /path/to/project --json "继续刚才的任务"
+# cloud：新建 / 自动续聊最近 / 续指定会话
+doubao-ext --runtime cloud --new --json "在贾维斯上执行 hostname"
+doubao-ext --runtime cloud --json "再执行一次 date"
+doubao-ext --runtime cloud --resume <conversationId> --json "继续任务"
 
-# 不带 --new/--resume 时，自动续 ext-state.json 里记录的上一个会话
-doubao-ext -C /path/to/project --json "继续"
+# cloud 管理命令
+doubao-ext --runtime cloud --list-devices
+doubao-ext --runtime cloud --list-sessions
+
+# CLI2 独立账号执行
+doubao2-ext --runtime cloud --new --json "执行任务"
 ```
 
-兼容参数：
+旧 `dcd` 命令（`dcd ask / devices / sessions`）保留为兼容别名，实际调用同一份 `doubao-ext --runtime cloud` 实现。
 
-- `-C/--cwd/--workspace <dir>`
-- `--resume <conversationId>` / `--new`
-- `--json` / `--output-format json`
-- `--permission FullAccess` / `--permission-mode always_allow` / `AskOnRisk` / `AlwaysAsk`
-- `--model`、`--effort`、`--timeout <秒>`
-- `--runtime local`
+## 参数与回执
 
-输出 JSON：`platform=native-acp`、`conversationId`、`status=completed|failed`、`reply.text`，失败时带 `error` / `message`。
+常用参数：`--runtime local|cloud`、`--new`、`--resume/-r <conversationId>`、`-C/--workspace/--cwd <dir>`、`--json/--output-format json`、`--permission-mode`、`--timeout <秒>`、`--model`、`--effort`；cloud 额外支持 `--device <id>`、`--app <id>`、`--chat`、`--list-devices`、`--list-sessions`。
 
-## 本地部署提示
+- local JSON 回执：`platform=native-acp`、`conversationId`、`workspace`、`status=completed|failed`、`reply.text`。
+- cloud JSON 回执：`platform=cloud-dispatch`、`runtime=cloud`、`conversationId`、`sectionId`、`lastMessageIndex`、`status=completed|failed`、`reply.text`、`toolCalls`、`finishReason`、`durationMs`。
+- 失败时附带 `error` 和 `message`，退出码 1。
 
-本机部署脚本为每个账号设置独立的 `HOME` / `XDG_*` / `PATH`（例如通过 `runuser -u db2` 运行 db2 账号的 ext），不要把这些本机路径写进仓库源码。不同账号必须使用各自的 CLI 登录态，避免把消息发到其他账号的会话。
+## 配置
+
+- `DOUBAO_EXT_CLI`：底层 ACP CLI 可执行文件，默认 `doubao`。
+- `HOME` / `XDG_DATA_HOME` / `XDG_CONFIG_HOME`：账号登录态隔离；CLI1、CLI2 必须各自独立。
+- `JW_WORKSPACE`：工作区根目录；`JW_LOCK_WORKSPACE=1` 启用工作区硬锁。
+- local 会话状态：`$HOME/.local/share/doubao_cli/ext-state.json`。
+- cloud 会话状态：`$HOME/.config/doubao-cloud-dispatch/sessions.json`（`DCD_STATE_FILE` 可覆盖）。
+- cloud cookie：`$HOME/.config/doubao-cloud-dispatch/cookies.json`（`DCD_COOKIE_FILE` / `DCD_COOKIE` 可覆盖）。
+
+## 维护与验证
+
+```bash
+cd /data/doubao-ext && npm test
+/usr/local/bin/doubao-ext --help
+/usr/local/bin/doubao-ext --runtime cloud --list-devices
+/usr/local/bin/doubao-ext --runtime cloud --list-sessions
+/usr/local/bin/doubao2-ext --help
+```
+
+旧版本代码与文档已归档到 `/data/backup/doubao-legacy-20261218/`，不作为现行入口使用。
